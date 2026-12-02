@@ -155,3 +155,17 @@ The async API is executor-agnostic and pumps the main run loop while awaiting We
 - macOS 13+. Some APIs need newer systems and return `WebKitError::Unsupported` below them: macOS 14 (data-store identifiers, proxy configurations, cookie policy), macOS 15.4 (web extensions), macOS 26 (web view and data-store data export / restore, `setCookies`, `showsSystemScreenTimeBlockingView`).
 - Swift 5.9+ (Xcode)
 - Rust 1.82+
+
+Build an `x86_64` macOS binary with a deployment target of macOS 13.0 or later. Rust builds
+`x86_64` macOS binaries for macOS 10.12 by default. With that target, the binary loads the Swift runtime
+through `@rpath` and stops at launch with an error such as
+`Library not loaded: @rpath/libswiftCore.dylib`. Set `MACOSX_DEPLOYMENT_TARGET=13.0` in the
+environment, or set it for the project in `.cargo/config.toml`:
+
+```toml
+[env]
+MACOSX_DEPLOYMENT_TARGET = "13.0"
+```
+
+Cargo does not link the binary again when only this variable changes, so run `cargo clean`
+after you set it.

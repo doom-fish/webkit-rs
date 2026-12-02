@@ -260,6 +260,21 @@ public func wk_web_extension_copy_constants_json() -> UnsafeMutablePointer<CChar
     return wkCString(wkJSONString(wkWebExtensionConstantsDictionary()))
 }
 
+@available(macOS 15.4, *)
+private func wkCompleteWebExtension(
+    _ webExtension: WKWebExtension?,
+    _ error: Error?,
+    _ completion: (WKWebExtension?, String?) -> Void
+) {
+    if let error {
+        completion(nil, error.localizedDescription)
+    } else if let webExtension {
+        completion(webExtension, nil)
+    } else {
+        completion(nil, "WebKit did not return a web extension")
+    }
+}
+
 @_cdecl("wk_web_extension_create_with_resource_base_url")
 public func wk_web_extension_create_with_resource_base_url(
     _ path: UnsafePointer<CChar>?,
@@ -277,12 +292,9 @@ public func wk_web_extension_create_with_resource_base_url(
 
     let url = URL(fileURLWithPath: String(cString: path))
     let (status, webExtension, error): (Int32, WKWebExtension?, String?) = wkWaitForAsync { completion in
-        Task { @MainActor in
-            do {
-                let webExtension = try await WKWebExtension(resourceBaseURL: url)
-                completion(webExtension, nil)
-            } catch {
-                completion(nil, error.localizedDescription)
+        DispatchQueue.main.async {
+            WKWebExtension.__extension(withResourceBaseURL: url) { webExtension, error in
+                wkCompleteWebExtension(webExtension, error, completion)
             }
         }
     }
@@ -314,12 +326,11 @@ public func wk_web_extension_create_with_app_extension_bundle(
         return WK_INVALID_ARGUMENT
     }
     let (status, webExtension, error): (Int32, WKWebExtension?, String?) = wkWaitForAsync { completion in
-        Task { @MainActor in
-            do {
-                let webExtension = try await WKWebExtension(appExtensionBundle: bundle)
-                completion(webExtension, nil)
-            } catch {
-                completion(nil, error.localizedDescription)
+        DispatchQueue.main.async {
+            WKWebExtension.__extension(withAppExtensionBundle: bundle) { webExtension, error in
+                withExtendedLifetime(bundle) {
+                    wkCompleteWebExtension(webExtension, error, completion)
+                }
             }
         }
     }
@@ -771,9 +782,14 @@ public func wk_web_extension_controller_copy_data_records_json(
     let box: WKWebExtensionControllerBox = wkBorrow(ptr)
     let dataTypes = wkWebExtensionDataTypeSet(from: dataTypesJson)
     let (status, records, error): (Int32, [[String: Any]]?, String?) = wkWaitForAsync { completion in
-        Task { @MainActor in
-            let records = await box.controller.dataRecords(ofTypes: dataTypes)
-            completion(records.map(wkWebExtensionDataRecordDictionary), nil)
+        DispatchQueue.main.async {
+            box.controller.fetchDataRecords(ofTypes: dataTypes) { records in
+                DispatchQueue.main.async {
+                    withExtendedLifetime(box) {
+                        completion(records.map(wkWebExtensionDataRecordDictionary), nil)
+                    }
+                }
+            }
         }
     }
     if let error {
@@ -799,9 +815,14 @@ public func wk_web_extension_controller_copy_data_record_json_for_context(
     let contextBox: WKWebExtensionContextBox = wkBorrow(contextPtr)
     let dataTypes = wkWebExtensionDataTypeSet(from: dataTypesJson)
     let (status, record, error): (Int32, [String: Any]?, String?) = wkWaitForAsync { completion in
-        Task { @MainActor in
-            let record = await box.controller.dataRecord(ofTypes: dataTypes, for: contextBox.context)
-            completion(record.map(wkWebExtensionDataRecordDictionary) ?? [:], nil)
+        DispatchQueue.main.async {
+            box.controller.fetchDataRecord(ofTypes: dataTypes, for: contextBox.context) { record in
+                DispatchQueue.main.async {
+                    withExtendedLifetime((box, contextBox)) {
+                        completion(record.map(wkWebExtensionDataRecordDictionary) ?? [:], nil)
+                    }
+                }
+            }
         }
     }
     if let error {
@@ -830,11 +851,17 @@ public func wk_web_extension_controller_remove_data_for_identifiers(
     let dataTypes = wkWebExtensionDataTypeSet(from: dataTypesJson)
     let identifiers = Set(wkStringArray(from: identifiersJson))
     let (status, _, error): (Int32, Bool?, String?) = wkWaitForAsync { completion in
-        Task { @MainActor in
-            let records = await box.controller.dataRecords(ofTypes: dataTypes)
-            let filtered = records.filter { identifiers.contains($0.uniqueIdentifier) }
-            await box.controller.removeData(ofTypes: dataTypes, from: filtered)
-            completion(true, nil)
+        DispatchQueue.main.async {
+            box.controller.fetchDataRecords(ofTypes: dataTypes) { records in
+                DispatchQueue.main.async {
+                    let filtered = records.filter { identifiers.contains($0.uniqueIdentifier) }
+                    box.controller.removeData(ofTypes: dataTypes, from: filtered) {
+                        withExtendedLifetime(box) {
+                            completion(true, nil)
+                        }
+                    }
+                }
+            }
         }
     }
     if let error {
@@ -1125,12 +1152,11 @@ public func wk_web_extension_context_load_background_content(
     }
     let box: WKWebExtensionContextBox = wkBorrow(ptr)
     let (status, _, error): (Int32, Bool?, String?) = wkWaitForAsync { completion in
-        Task { @MainActor in
-            do {
-                try await box.context.loadBackgroundContent()
-                completion(true, nil)
-            } catch {
-                completion(nil, error.localizedDescription)
+        DispatchQueue.main.async {
+            box.context.loadBackgroundContent { error in
+                withExtendedLifetime(box) {
+                    completion(error == nil ? true : nil, error?.localizedDescription)
+                }
             }
         }
     }
@@ -1235,12 +1261,11 @@ public func wk_web_extension_message_port_send_message_json(
     let box: WKWebExtensionMessagePortBox = wkBorrow(ptr)
     let message = wkJSONObject(from: messageJson)
     let (status, _, error): (Int32, Bool?, String?) = wkWaitForAsync { completion in
-        Task { @MainActor in
-            do {
-                try await box.port.sendMessage(message)
-                completion(true, nil)
-            } catch {
-                completion(nil, error.localizedDescription)
+        DispatchQueue.main.async {
+            box.port.sendMessage(message) { error in
+                withExtendedLifetime(box) {
+                    completion(error == nil ? true : nil, error?.localizedDescription)
+                }
             }
         }
     }
